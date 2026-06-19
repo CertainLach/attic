@@ -8,6 +8,7 @@ pub mod chunkref;
 pub mod nar;
 pub mod object;
 pub mod pin;
+pub mod pin_object;
 
 use sea_orm::entity::Value;
 use sea_orm::sea_query::{table::StringLen, ArrayType, ColumnType, ValueType, ValueTypeErr};

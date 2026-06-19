@@ -1,18 +1,21 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
 
 use axum::extract::{Extension, Json, Path};
 use sea_orm::entity::prelude::*;
 use sea_orm::ActiveValue::Set;
+use sea_orm::TransactionTrait;
 use tracing::instrument;
 
 use crate::error::{ErrorKind, ServerError, ServerResult};
 use crate::{RequestState, State};
 use attic::cache::CacheName;
-use attic::nix_store::StorePath;
+use attic::nix_store::{StorePath, STORE_PATH_HASH_LEN};
 use attic::pin::PinName;
 
 use crate::database::entity::object::{self, Entity as Object};
 use crate::database::entity::pin::{self, Entity as Pin};
+use crate::database::entity::pin_object::{self, Entity as PinObject};
 
 /// Gets information on all pinned paths for a cache.
 ///
@@ -112,12 +115,25 @@ pub(crate) async fn create_pin(
         return Err(ErrorKind::NotFound.into());
     }
 
+    let closure = compute_closure_hashes(database, cache.id, store_path_hash.to_string()).await?;
+
+    let txn = database
+        .begin()
+        .await
+        .map_err(ServerError::database_error)?;
+
     let old_pin = Pin::find()
         .filter(pin::Column::CacheId.eq(cache.id))
         .filter(pin::Column::Name.eq(pin_name.as_str()))
-        .one(database)
+        .one(&txn)
         .await
         .map_err(ServerError::database_error)?;
+    if let Some(old_pin) = &old_pin {
+        Pin::delete_by_id(old_pin.id)
+            .exec(&txn)
+            .await
+            .map_err(ServerError::database_error)?;
+    }
 
     let model = pin::ActiveModel {
         cache_id: Set(cache.id),
@@ -126,29 +142,90 @@ pub(crate) async fn create_pin(
         store_path_hash: Set(store_path_hash.to_string()),
         ..Default::default()
     };
-    Pin::insert(model)
-        .exec(database)
+    let pin = Pin::insert(model)
+        .exec(&txn)
         .await
         .map_err(ServerError::database_error)?;
 
+    let members: Vec<pin_object::ActiveModel> = closure
+        .iter()
+        .map(|hash| pin_object::ActiveModel {
+            pin_id: Set(pin.last_insert_id),
+            cache_id: Set(cache.id),
+            store_path_hash: Set(hash.clone()),
+            ..Default::default()
+        })
+        .collect();
+    if !members.is_empty() {
+        PinObject::insert_many(members)
+            .exec(&txn)
+            .await
+            .map_err(ServerError::database_error)?;
+    }
+
+    txn.commit().await.map_err(ServerError::database_error)?;
+
     if let Some(old_pin) = old_pin {
         tracing::info!(
-            "Updated pin {}/{} ({} -> {})",
+            "Updated pin {}/{} ({} -> {}, {} paths)",
             cache.name,
             pin_name,
             old_pin.store_path,
             store_path_str,
+            closure.len(),
         );
     } else {
         tracing::info!(
-            "Created pin {}/{} ({})",
+            "Created pin {}/{} ({}, {} paths)",
             cache.name,
             pin_name,
-            store_path_str
+            store_path_str,
+            closure.len(),
         );
     }
 
     Ok(())
+}
+
+/// Computes the closure of a store path within a cache.
+async fn compute_closure_hashes(
+    database: &impl ConnectionTrait,
+    cache_id: i64,
+    root_hash: String,
+) -> ServerResult<HashSet<String>> {
+    let mut visited: HashSet<String> = HashSet::new();
+    visited.insert(root_hash.clone());
+
+    let mut frontier: Vec<String> = vec![root_hash];
+
+    while !frontier.is_empty() {
+        let mut next: Vec<String> = Vec::new();
+
+        for batch in frontier.chunks(1000) {
+            let objects = Object::find()
+                .filter(object::Column::CacheId.eq(cache_id))
+                .filter(object::Column::StorePathHash.is_in(batch.iter().cloned()))
+                .all(database)
+                .await
+                .map_err(ServerError::database_error)?;
+
+            for object in objects {
+                for reference in object.references.0 {
+                    if reference.len() < STORE_PATH_HASH_LEN {
+                        continue;
+                    }
+                    let hash = reference[..STORE_PATH_HASH_LEN].to_string();
+                    if visited.insert(hash.clone()) {
+                        next.push(hash);
+                    }
+                }
+            }
+        }
+
+        frontier = next;
+    }
+
+    Ok(visited)
 }
 
 /// Delete an existing pin.

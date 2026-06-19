@@ -21,7 +21,7 @@ use crate::database::entity::chunk::{self, ChunkState, Entity as Chunk};
 use crate::database::entity::chunkref::{self, Entity as ChunkRef};
 use crate::database::entity::nar::{self, Entity as Nar, NarState};
 use crate::database::entity::object::{self, Entity as Object};
-use crate::database::entity::pin::{self, Entity as Pin};
+use crate::database::entity::pin_object::{self, Entity as PinObject};
 
 #[derive(Debug, FromQueryResult)]
 struct CacheIdAndRetentionPeriod {
@@ -100,10 +100,10 @@ async fn run_time_based_garbage_collection(state: &State) -> Result<()> {
 
         // Find all pinned paths ...
         let pinned_store_path_hashes = Query::select()
-            .from(Pin)
-            .expr(pin::Column::StorePathHash.into_expr())
-            .and_where(pin::Column::CacheId.eq(cache.id))
-            .lock_with_tables(LockType::Share, [Pin])
+            .from(PinObject)
+            .expr(pin_object::Column::StorePathHash.into_expr())
+            .and_where(pin_object::Column::CacheId.eq(cache.id))
+            .lock_with_tables(LockType::Share, [PinObject])
             .to_owned();
 
         // ... find all old not pinned objects ...

@@ -17,6 +17,7 @@ mod m20230112_000006_add_nar_completeness_hint;
 mod m20260508_000001_add_chunk_state_holders_index;
 mod m20260611_000001_add_nar_state_holders_index;
 mod m20260619_000001_add_pin_table;
+mod m20260619_000002_add_pin_object_table;
 
 pub struct Migrator;
 
@@ -39,6 +40,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20260508_000001_add_chunk_state_holders_index::Migration),
             Box::new(m20260611_000001_add_nar_state_holders_index::Migration),
             Box::new(m20260619_000001_add_pin_table::Migration),
+            Box::new(m20260619_000002_add_pin_object_table::Migration),
         ]
     }
 }
