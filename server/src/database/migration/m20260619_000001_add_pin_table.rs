@@ -7,7 +7,7 @@ pub struct Migration;
 
 impl MigrationName for Migration {
     fn name(&self) -> &str {
-        "m20251030_000001_add_pin_table"
+        "m20260619_000001_add_pin_table"
     }
 }
 
